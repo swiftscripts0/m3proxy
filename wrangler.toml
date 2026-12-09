@@ -1,0 +1,9 @@
+name = "cfprox"
+main = "src/index.js"
+compatibility_date = "2025-05-01"
+
+# Deployed to <name>.<subdomain>.workers.dev by default.
+# To run it on your own domain instead, uncomment and fill in:
+# routes = [
+#   { pattern = "your-domain.com/*", zone_name = "your-domain.com" }
+# ]

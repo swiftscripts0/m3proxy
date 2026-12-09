@@ -1,0 +1,183 @@
+// Integration tests for the Node.js HTTP server entrypoint. Run with: node test/node.test.js
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { gzipSync } from 'node:zlib';
+import { createNodeServer } from '../src/node.js';
+
+const SEGMENT = Buffer.from('0123456789abcdef'.repeat(4));
+
+const MEDIA_PLAYLIST = [
+  '#EXTM3U',
+  '#EXT-X-VERSION:3',
+  '#EXT-X-TARGETDURATION:6',
+  '#EXTINF:6.0,',
+  'seg-1.ts',
+].join('\n');
+
+const MASTER_PLAYLIST = [
+  '#EXTM3U',
+  '#EXT-X-STREAM-INF:BANDWIDTH=1000000',
+  'media/playlist.m3u8',
+].join('\n');
+
+function startOrigin() {
+  const server = http.createServer((req, res) => {
+    const path = req.url.split('?')[0];
+
+    if (path === '/live/master.m3u8') {
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+      res.end(MASTER_PLAYLIST);
+    } else if (path === '/live/media/playlist.m3u8') {
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+      res.end(MEDIA_PLAYLIST);
+    } else if (path === '/live/media/seg-1.ts') {
+      const range = req.headers.range;
+      if (range === 'bytes=0-9') {
+        res.writeHead(206, {
+          'content-type': 'video/mp2t',
+          'content-range': `bytes 0-9/${SEGMENT.length}`,
+          'content-length': '10',
+        });
+        res.end(SEGMENT.subarray(0, 10));
+      } else {
+        res.writeHead(200, { 'content-type': 'video/mp2t' });
+        res.end(SEGMENT);
+      }
+    } else if (path === '/page.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<h1>hello</h1>');
+    } else if (path === '/echo') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ headers: req.headers }));
+    } else if (path === '/gzip.json') {
+      const gz = gzipSync(Buffer.from(JSON.stringify({ compressed: true })));
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'content-encoding': 'gzip',
+        'content-length': String(gz.length),
+      });
+      res.end(gz);
+    } else {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('not found');
+    }
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({ server, origin: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+function startProxy() {
+  const server = createNodeServer();
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({ server, origin: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+const origin = await startOrigin();
+const proxy = await startProxy();
+
+try {
+  // 1. Index endpoint
+  const indexRes = await fetch(`${proxy.origin}/`);
+  assert.equal(indexRes.status, 200);
+  const indexJson = await indexRes.json();
+  assert.equal(indexJson.name, 'cfprox');
+  assert.ok(indexJson.endpoints['/m3u8-proxy'].startsWith(proxy.origin));
+
+  // 2. CORS preflight, 404, 405, 400
+  const optRes = await fetch(`${proxy.origin}/m3u8-proxy`, { method: 'OPTIONS' });
+  assert.equal(optRes.status, 204);
+  assert.equal(optRes.headers.get('access-control-allow-origin'), '*');
+
+  const notFoundRes = await fetch(`${proxy.origin}/nope`);
+  assert.equal(notFoundRes.status, 404);
+
+  const methodRes = await fetch(`${proxy.origin}/fetch`, { method: 'POST' });
+  assert.equal(methodRes.status, 405);
+
+  const missingUrlRes = await fetch(`${proxy.origin}/fetch`);
+  assert.equal(missingUrlRes.status, 400);
+
+  // 3. /fetch HTML + custom headers echo + gzipped response
+  const htmlRes = await fetch(`${proxy.origin}/fetch?url=${encodeURIComponent(`${origin.origin}/page.html`)}`);
+  assert.equal(htmlRes.status, 200);
+  assert.match(htmlRes.headers.get('content-type'), /text\/html/);
+  assert.equal(await htmlRes.text(), '<h1>hello</h1>');
+
+  const customHeaders = JSON.stringify({ Referer: 'https://ref.example.com/', 'X-Custom': 'abc' });
+  const echoRes = await fetch(
+    `${proxy.origin}/fetch?url=${encodeURIComponent(`${origin.origin}/echo`)}&headers=${encodeURIComponent(customHeaders)}`
+  );
+  const echoJson = await echoRes.json();
+  assert.equal(echoJson.headers.referer, 'https://ref.example.com/');
+  assert.equal(echoJson.headers['x-custom'], 'abc');
+
+  const gzRes = await fetch(`${proxy.origin}/fetch?url=${encodeURIComponent(`${origin.origin}/gzip.json`)}`);
+  assert.equal(gzRes.status, 200);
+  assert.equal(gzRes.headers.get('content-encoding'), null);
+  assert.deepEqual(await gzRes.json(), { compressed: true });
+
+  // 4. Full m3u8 chain: master -> media -> segment
+  const masterRes = await fetch(
+    `${proxy.origin}/m3u8-proxy?url=${encodeURIComponent(`${origin.origin}/live/master.m3u8`)}&headers=${encodeURIComponent(customHeaders)}`
+  );
+  assert.equal(masterRes.status, 200);
+  const masterText = await masterRes.text();
+  const mediaLine = masterText.split('\n').find((l) => l.startsWith(proxy.origin));
+  assert.ok(mediaLine, 'master playlist rewritten to proxy origin');
+  assert.ok(mediaLine.includes('/m3u8-proxy?url='), 'variant points to /m3u8-proxy');
+  assert.ok(mediaLine.includes('headers='), 'custom headers carried into rewritten url');
+
+  const mediaRes = await fetch(mediaLine);
+  assert.equal(mediaRes.status, 200);
+  const mediaText = await mediaRes.text();
+  const segLine = mediaText.split('\n').find((l) => l.startsWith(proxy.origin));
+  assert.ok(segLine && segLine.includes('/ts-proxy?url='), 'segment points to /ts-proxy');
+
+  const segRes = await fetch(segLine);
+  assert.equal(segRes.status, 200);
+  assert.deepEqual(Buffer.from(await segRes.arrayBuffer()), SEGMENT);
+
+  // 5. Reverse proxy X-Forwarded-* headers
+  const fwdRes = await fetch(
+    `${proxy.origin}/m3u8-proxy?url=${encodeURIComponent(`${origin.origin}/live/master.m3u8`)}`,
+    {
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'cdn.example.com',
+      },
+    }
+  );
+  const fwdText = await fwdRes.text();
+  assert.ok(fwdText.includes('https://cdn.example.com/m3u8-proxy?url='), 'uses X-Forwarded-Proto and X-Forwarded-Host');
+
+  // 6. Range request + HEAD request on /ts-proxy
+  const rangeRes = await fetch(
+    `${proxy.origin}/ts-proxy?url=${encodeURIComponent(`${origin.origin}/live/media/seg-1.ts`)}`,
+    { headers: { range: 'bytes=0-9' } }
+  );
+  assert.equal(rangeRes.status, 206);
+  assert.deepEqual(Buffer.from(await rangeRes.arrayBuffer()), SEGMENT.subarray(0, 10));
+
+  const headRes = await fetch(
+    `${proxy.origin}/ts-proxy?url=${encodeURIComponent(`${origin.origin}/live/media/seg-1.ts`)}`,
+    { method: 'HEAD' }
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(await headRes.text(), '');
+
+  console.log('All Node.js server integration checks passed.');
+} finally {
+  await Promise.all([
+    new Promise((r) => proxy.server.close(r)),
+    new Promise((r) => origin.server.close(r)),
+  ]);
+}

@@ -1,0 +1,18 @@
+{
+  "name": "cfprox",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/node.js",
+    "dev": "wrangler dev",
+    "dev:node": "node --watch src/node.js",
+    "deploy": "wrangler deploy",
+    "test": "node test/rewrite.test.js && node test/node.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

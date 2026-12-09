@@ -1,0 +1,111 @@
+// Node.js HTTP server entrypoint for cfprox (VPS / self-hosted deployments).
+// Reuses the exact same Web Fetch router and handlers as the Cloudflare Worker.
+import http from 'node:http';
+import { Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
+import worker from './index.js';
+
+function firstHeaderValue(value) {
+  if (Array.isArray(value)) value = value[0];
+  if (typeof value !== 'string') return '';
+  return value.split(',')[0].trim();
+}
+
+/**
+ * Converts a Node.js IncomingMessage into a standard Web Request, preserving
+ * X-Forwarded-Proto / X-Forwarded-Host so rewritten playlist URLs use the
+ * public origin when running behind a reverse proxy (Nginx, Caddy, etc.).
+ */
+export function toWebRequest(req, fallbackHost = '127.0.0.1:8787') {
+  const proto = firstHeaderValue(req.headers['x-forwarded-proto']) || (req.socket?.encrypted ? 'https' : 'http');
+  const host = firstHeaderValue(req.headers['x-forwarded-host']) || req.headers.host || fallbackHost;
+  const rawPath = req.url || '/';
+  const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value == null) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) headers.append(name, item);
+    } else {
+      headers.set(name, value);
+    }
+  }
+
+  return new Request(`${proto}://${host}${path}`, {
+    method: req.method || 'GET',
+    headers,
+  });
+}
+
+/** Streams a Web Response back to a Node.js ServerResponse. */
+export function sendWebResponse(webResponse, req, res) {
+  res.statusCode = webResponse.status;
+  if (webResponse.statusText) res.statusMessage = webResponse.statusText;
+
+  for (const [name, value] of webResponse.headers.entries()) {
+    res.appendHeader(name, value);
+  }
+
+  if (req.method === 'HEAD' || !webResponse.body) {
+    res.end();
+    return;
+  }
+
+  const nodeStream = Readable.fromWeb(webResponse.body);
+  const cleanup = () => {
+    if (!res.writableEnded) nodeStream.destroy();
+  };
+
+  res.on('close', cleanup);
+  nodeStream.on('error', () => {
+    res.off('close', cleanup);
+    if (!res.writableEnded) res.destroy();
+  });
+  nodeStream.pipe(res);
+}
+
+/** Creates a Node.js http.Server backed by the cfprox worker handler. */
+export function createNodeServer({ env = process.env, fallbackHost } = {}) {
+  const ctx = {
+    waitUntil(promise) {
+      Promise.resolve(promise).catch(() => {});
+    },
+  };
+
+  return http.createServer(async (req, res) => {
+    try {
+      const webRequest = toWebRequest(req, fallbackHost);
+      const webResponse = await worker.fetch(webRequest, env, ctx);
+      sendWebResponse(webResponse, req, res);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(502, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*',
+        });
+        res.end(JSON.stringify({ error: `Proxy failed: ${err?.message || String(err)}` }));
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    }
+  });
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  const port = Number(process.env.PORT || 8787);
+  const host = process.env.HOST || '0.0.0.0';
+  const server = createNodeServer({ fallbackHost: `${host}:${port}` });
+
+  server.listen(port, host, () => {
+    console.log(`cfprox listening on http://${host}:${port}`);
+  });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
