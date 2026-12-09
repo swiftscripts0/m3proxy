@@ -93,7 +93,8 @@ export function createNodeServer({ env = process.env, fallbackHost } = {}) {
   });
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const entryPath = process.env.pm_exec_path || process.argv[1];
+const isMain = entryPath && import.meta.url === pathToFileURL(entryPath).href;
 if (isMain) {
   const port = Number(process.env.PORT || 8787);
   const host = process.env.HOST || '0.0.0.0';
