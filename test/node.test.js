@@ -6,6 +6,7 @@ import { createNodeServer } from '../src/node.js';
 
 const SEGMENT = Buffer.from('0123456789abcdef'.repeat(4));
 const MP4 = Buffer.from('MP4DATA!'.repeat(1024)); // 8 KiB fake mp4 payload
+const SUBS = 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nHello from the origin\n';
 
 const MEDIA_PLAYLIST = [
   '#EXTM3U',
@@ -19,6 +20,7 @@ const MASTER_PLAYLIST = [
   '#EXTM3U',
   '#EXT-X-STREAM-INF:BANDWIDTH=1000000',
   'media/playlist.m3u8',
+  '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="fre",LANGUAGE="fre",URI="subs_fre.vtt"',
 ].join('\n');
 
 function startOrigin() {
@@ -44,6 +46,9 @@ function startOrigin() {
         res.writeHead(200, { 'content-type': 'video/mp2t' });
         res.end(SEGMENT);
       }
+    } else if (path === '/live/subs_fre.vtt') {
+      res.writeHead(200, { 'content-type': 'text/vtt' });
+      res.end(SUBS);
     } else if (path === '/page.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end('<h1>hello</h1>');
@@ -231,6 +236,39 @@ try {
   assert.equal(mp4HeaderRes.status, 200, 'custom headers (Referer) forwarded upstream');
   assert.match(mp4HeaderRes.headers.get('content-type'), /video\/mp4/, 'content-type guessed when upstream omits it');
   assert.deepEqual(Buffer.from(await mp4HeaderRes.arrayBuffer()), MP4);
+
+  // 8. Raw .vtt subtitles: direct -> raw text, wrapVtt=1 -> wrapped playlist,
+  //    and the full master -> wrapped subtitle playlist -> raw vtt chain.
+  const vttUrl = encodeURIComponent(`${origin.origin}/live/subs_fre.vtt`);
+
+  const rawVttRes = await fetch(`${proxy.origin}/m3u8-proxy?url=${vttUrl}`);
+  assert.equal(rawVttRes.status, 200);
+  assert.match(rawVttRes.headers.get('content-type'), /text\/vtt/);
+  assert.match(await rawVttRes.text(), /^WEBVTT/);
+
+  const wrapRes = await fetch(`${proxy.origin}/m3u8-proxy?url=${vttUrl}&wrapVtt=1`);
+  assert.equal(wrapRes.status, 200);
+  assert.match(wrapRes.headers.get('content-type'), /mpegurl/);
+  const wrapText = await wrapRes.text();
+  assert.match(wrapText, /^#EXTM3U/);
+  assert.ok(wrapText.includes('#EXT-X-ENDLIST'), 'wrapped playlist is a valid VOD');
+  const vttSegmentLine = wrapText.split('\n').find((l) => l.startsWith(proxy.origin));
+  assert.ok(vttSegmentLine && vttSegmentLine.includes('/m3u8-proxy?url='), 'wrapper segment is proxied');
+  assert.ok(!vttSegmentLine.includes('wrapVtt=1'), 'wrapper segment serves the raw subtitle');
+
+  const vttSegmentRes = await fetch(vttSegmentLine);
+  assert.equal(vttSegmentRes.status, 200);
+  assert.match(await vttSegmentRes.text(), /^WEBVTT/);
+
+  const masterRes2 = await fetch(
+    `${proxy.origin}/m3u8-proxy?url=${encodeURIComponent(`${origin.origin}/live/master.m3u8`)}`
+  );
+  const masterText2 = await masterRes2.text();
+  const subsLine = masterText2.split('\n').find((l) => l.includes('wrapVtt=1'));
+  assert.ok(subsLine && subsLine.includes('TYPE=SUBTITLES'), 'master subtitles entry rewritten with wrapVtt=1');
+  const subsPlaylistRes = await fetch(/URI="([^"]+)"/.exec(subsLine)[1]);
+  assert.equal(subsPlaylistRes.status, 200);
+  assert.match(await subsPlaylistRes.text(), /^#EXTM3U/);
 
   console.log('All Node.js server integration checks passed.');
 } finally {

@@ -1,11 +1,15 @@
-// GET /m3u8-proxy?url=<playlist>&headers=<json>
+// GET /m3u8-proxy?url=<playlist>&headers=<json>[&wrapVtt=1]
 //
 // Fetches an m3u8 playlist, rewrites every resource inside it so it comes back
 // through this proxy (segments -> /ts-proxy, sub-playlists and audio renditions
 // -> /m3u8-proxy, json/data files -> /fetch) and returns the rewritten playlist.
 // If the url turns out not to be a playlist (e.g. a raw audio file used as a
 // rendition), the body is passed through untouched instead.
+// With &wrapVtt=1, a raw subtitle file (.vtt/.srt/...) is wrapped in a minimal
+// #EXTM3U playlist so hls.js can load it as a subtitle track instead of failing
+// with "levelParsingError: Missing format identifier #EXTM3U".
 import {
+  buildProxyUrl,
   buildUpstreamHeaders,
   cacheMatch,
   cachePut,
@@ -25,9 +29,11 @@ const PLAYLIST_CONTENT_TYPE = 'application/vnd.apple.mpegurl';
 const DEFAULT_CACHE_CONTROL = 'public, max-age=6';
 
 export async function handleM3u8Proxy(request, env, ctx) {
-  const { origin } = new URL(request.url);
+  const { origin, searchParams } = new URL(request.url);
   const parsed = parseProxyRequest(request);
   if (parsed.error) return errorResponse(parsed.error, 400);
+  // &wrapVtt=1 -> serve a raw subtitle file as a wrapped HLS playlist (see header).
+  const wrapSubtitles = searchParams.get('wrapVtt') === '1';
 
   const cached = await cacheMatch(ctx, request);
   if (cached) return withCors(cached);
@@ -73,6 +79,15 @@ export async function handleM3u8Proxy(request, env, ctx) {
       status: 200,
       headers: { 'content-type': PLAYLIST_CONTENT_TYPE, 'cache-control': cacheControl },
     });
+  } else if (wrapSubtitles) {
+    // Raw subtitle file requested as a subtitle playlist: wrap it in a minimal
+    // single-segment VOD playlist whose only segment is the proxied raw
+    // subtitle (no wrapVtt flag -> served as plain WebVTT/SRT text).
+    const segmentUrl = buildProxyUrl(origin, '/m3u8-proxy', baseUrl, parsed.rawHeaders);
+    response = new Response(subtitlePlaylistFor(segmentUrl), {
+      status: 200,
+      headers: { 'content-type': PLAYLIST_CONTENT_TYPE, 'cache-control': cacheControl },
+    });
   } else {
     // Not actually a playlist: hand the body back exactly as we got it.
     const headers = passthroughHeaders(upstream.headers);
@@ -86,4 +101,21 @@ export async function handleM3u8Proxy(request, env, ctx) {
   withCors(response);
   cachePut(ctx, request, response);
   return response;
+}
+
+// Minimal valid HLS subtitle playlist wrapping a raw subtitle file: a VOD with
+// a single 99999s segment. Exactly the shape hls.js expects from
+// #EXT-X-MEDIA:TYPE=SUBTITLES tracks.
+function subtitlePlaylistFor(segmentUrl) {
+  return [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:99999',
+    '#EXT-X-MEDIA-SEQUENCE:0',
+    '#EXT-X-PLAYLIST-TYPE:VOD',
+    '#EXTINF:99999.0,',
+    segmentUrl,
+    '#EXT-X-ENDLIST',
+    '',
+  ].join('\n');
 }

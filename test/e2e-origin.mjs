@@ -6,6 +6,7 @@ import http from 'node:http';
 const PORT = 9911;
 const SEGMENT = Buffer.alloc(1024, 0x42); // fake ts bytes
 const MP4 = Buffer.alloc(4096, 0x24); // fake mp4 bytes
+const SUBS = 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nHello from the origin\n';
 
 const MEDIA_PLAYLIST = [
   '#EXTM3U',
@@ -24,6 +25,7 @@ const MASTER_PLAYLIST = [
   '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720',
   'media/playlist.m3u8',
   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="en",URI="audio/en.m3u8"',
+  '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="fre",LANGUAGE="fre",URI="subs_fre.vtt"',
 ].join('\n');
 
 http.createServer((req, res) => {
@@ -44,6 +46,9 @@ http.createServer((req, res) => {
   } else if (path === '/echo') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ headers: req.headers }));
+  } else if (path === '/live/subs_fre.vtt') {
+    res.writeHead(200, { 'content-type': 'text/vtt' });
+    res.end(SUBS);
   } else if (path === '/live/movie.mp4') {
     const range = req.headers.range;
     if (range === 'bytes=0-9') {

@@ -38,6 +38,7 @@ const url = "https://example.com/live/master.m3u8";
 - Relative links (`seg-1.ts`, `/abs/seg-2.ts`, `../x.json`) are resolved against the playlist's own url first, so domain-less links get the proxied domain attached.
 - `.m3u8` links (variants, audio/subtitle renditions, i-frame playlists) → `/m3u8-proxy`
 - `#EXT-X-MEDIA` / `#EXT-X-I-FRAME-STREAM-INF` / `#EXT-X-RENDITION-REPORT` URIs → `/m3u8-proxy`
+- `#EXT-X-MEDIA:TYPE=SUBTITLES` entries pointing at a raw subtitle file (`.vtt`/`.srt`/`.ass`…) are rewritten with `&wrapVtt=1`: the proxy then serves a minimal `#EXTM3U` playlist wrapping the proxied subtitle file, so hls.js no longer dies with `levelParsingError: Missing format identifier #EXTM3U`. Direct `.vtt` requests without the flag still return raw WebVTT.
 - `#EXT-X-KEY` / `#EXT-X-SESSION-KEY` / `#EXT-X-MAP` / `#EXT-X-PART` URIs → `/ts-proxy`
 - `.json` links (e.g. `#EXT-X-SESSION-DATA`, content steering) → `/fetch`
 - Everything else → `/ts-proxy`

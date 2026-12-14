@@ -137,10 +137,12 @@ export function guessEndpoint(link) {
 /**
  * Builds a url pointing back at this proxy, in the format:
  * <origin><endpoint>?url=<encodeURIComponent(target)>&headers=<encodeURIComponent(json)>
+ * `extraQuery` (optional) appends extra raw query params, e.g. "wrapVtt=1".
  */
-export function buildProxyUrl(origin, endpoint, targetUrl, rawHeaders) {
+export function buildProxyUrl(origin, endpoint, targetUrl, rawHeaders, extraQuery) {
   let proxied = `${origin}${endpoint}?url=${encodeURIComponent(targetUrl)}`;
   if (rawHeaders) proxied += `&headers=${encodeURIComponent(rawHeaders)}`;
+  if (extraQuery) proxied += `&${extraQuery}`;
   return proxied;
 }
 

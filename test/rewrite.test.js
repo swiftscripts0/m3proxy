@@ -18,6 +18,7 @@ const master = [
   '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720',
   '720/playlist.m3u8',
   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="en",DEFAULT=YES,URI="audio/en.m3u8"',
+  '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="fre",LANGUAGE="fre",DEFAULT=NO,AUTOSELECT=YES,URI="subs_fre.vtt"',
   '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=60000,URI="iframes.m3u8"',
   '#EXT-X-SESSION-DATA:DATA-ID="com.example.tracking",URI="/meta/tracking.json"',
   '#EXT-X-CONTENT-STEERING:SERVER-URI="/steering.json"',
@@ -33,6 +34,8 @@ console.log('--- master playlist ---\n' + masterOut + '\n');
 
 assert.ok(masterOut.includes(`${origin}/m3u8-proxy?url=${encodeURIComponent('https://up.example.com/live/720/playlist.m3u8')}&headers=${encodedHeaders}`), 'variant playlist rewritten');
 assert.ok(masterOut.includes(`${origin}/m3u8-proxy?url=${encodeURIComponent('https://up.example.com/live/audio/en.m3u8')}`), 'audio rendition rewritten');
+assert.ok(masterOut.includes(`${origin}/m3u8-proxy?url=${encodeURIComponent('https://up.example.com/live/subs_fre.vtt')}&headers=${encodedHeaders}&wrapVtt=1`), 'raw .vtt subtitle entry wrapped with wrapVtt=1');
+assert.ok(!/TYPE=AUDIO[^\n]*wrapVtt/i.test(masterOut), 'audio media entries are not subtitle-wrapped');
 assert.ok(masterOut.includes(`${origin}/m3u8-proxy?url=${encodeURIComponent('https://up.example.com/live/iframes.m3u8')}`), 'i-frame playlist rewritten');
 assert.ok(masterOut.includes(`${origin}/fetch?url=${encodeURIComponent('https://up.example.com/meta/tracking.json')}`), 'session-data json -> /fetch');
 assert.ok(masterOut.includes(`${origin}/fetch?url=${encodeURIComponent('https://up.example.com/steering.json')}`), 'content-steering json -> /fetch');

@@ -38,14 +38,23 @@ function absoluteUrl(baseUrl, value) {
   return resolveUrl(baseUrl, link);
 }
 
+// Raw subtitle file extensions that cannot be served as an #EXT-X-MEDIA playlist.
+const SUBTITLE_FILE = /\.(?:vtt|srt|ass|ssa|ttml)($|[?#])/i;
+
 function rewriteTagLine(line, baseUrl, rawHeaders, origin) {
   const colon = line.indexOf(':');
   const tag = (colon === -1 ? line : line.slice(0, colon)).toUpperCase();
+  // #EXT-X-MEDIA:TYPE=SUBTITLES entries whose URI is a raw subtitle file get
+  // rewritten with &wrapVtt=1 so /m3u8-proxy serves them wrapped in a minimal
+  // #EXTM3U playlist — hls.js otherwise fails fatally with
+  // "levelParsingError: Missing format identifier #EXTM3U".
+  const wrapSubtitles = tag === '#EXT-X-MEDIA' && /TYPE=SUBTITLES/i.test(line);
   return line.replace(URI_ATTRIBUTE, (match, doubleQuoted, singleQuoted) => {
     const value = doubleQuoted !== undefined ? doubleQuoted : singleQuoted;
     const absolute = absoluteUrl(baseUrl, value);
     if (!absolute) return match;
-    const proxied = buildProxyUrl(origin, endpointForTag(tag, value), absolute, rawHeaders);
+    const extraQuery = wrapSubtitles && SUBTITLE_FILE.test(value) ? 'wrapVtt=1' : null;
+    const proxied = buildProxyUrl(origin, endpointForTag(tag, value), absolute, rawHeaders, extraQuery);
     return `URI="${proxied}"`;
   });
 }
