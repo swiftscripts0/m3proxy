@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { createNodeServer } from '../src/node.js';
 
 const SEGMENT = Buffer.from('0123456789abcdef'.repeat(4));
+const MP4 = Buffer.from('MP4DATA!'.repeat(1024)); // 8 KiB fake mp4 payload
 
 const MEDIA_PLAYLIST = [
   '#EXTM3U',
@@ -57,6 +58,36 @@ function startOrigin() {
         'content-length': String(gz.length),
       });
       res.end(gz);
+    } else if (path === '/video/movie.mp4') {
+      const range = req.headers.range;
+      if (range === 'bytes=0-9') {
+        res.writeHead(206, {
+          'content-type': 'video/mp4',
+          'content-range': `bytes 0-9/${MP4.length}`,
+          'content-length': '10',
+          'accept-ranges': 'bytes',
+        });
+        res.end(MP4.subarray(0, 10));
+      } else {
+        res.writeHead(200, {
+          'content-type': 'video/mp4',
+          'content-length': String(MP4.length),
+          'accept-ranges': 'bytes',
+        });
+        res.end(MP4);
+      }
+    } else if (path === '/redirect/movie.mp4') {
+      res.writeHead(302, { location: '/video/movie.mp4' });
+      res.end();
+    } else if (path === '/hidden/movie.mp4') {
+      // Requires the custom Referer header and sends no content-type.
+      if (req.headers.referer !== 'https://ref.example.com/') {
+        res.writeHead(403, { 'content-type': 'text/plain' });
+        res.end('forbidden');
+        return;
+      }
+      res.writeHead(200, { 'content-length': String(MP4.length) });
+      res.end(MP4);
     } else {
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
@@ -173,6 +204,33 @@ try {
   );
   assert.equal(headRes.status, 200);
   assert.equal(await headRes.text(), '');
+
+  // 7. /mp4-proxy: full file, Range -> 206, redirect following, custom headers, content-type guessing
+  const mp4Url = encodeURIComponent(`${origin.origin}/video/movie.mp4`);
+
+  const mp4Res = await fetch(`${proxy.origin}/mp4-proxy?url=${mp4Url}`);
+  assert.equal(mp4Res.status, 200);
+  assert.match(mp4Res.headers.get('content-type'), /video\/mp4/);
+  assert.equal(mp4Res.headers.get('accept-ranges'), 'bytes');
+  assert.deepEqual(Buffer.from(await mp4Res.arrayBuffer()), MP4);
+
+  const mp4RangeRes = await fetch(`${proxy.origin}/mp4-proxy?url=${mp4Url}`, { headers: { range: 'bytes=0-9' } });
+  assert.equal(mp4RangeRes.status, 206);
+  assert.match(mp4RangeRes.headers.get('content-range'), /^bytes 0-9\//);
+  assert.deepEqual(Buffer.from(await mp4RangeRes.arrayBuffer()), MP4.subarray(0, 10));
+
+  const mp4RedirectRes = await fetch(
+    `${proxy.origin}/mp4-proxy?url=${encodeURIComponent(`${origin.origin}/redirect/movie.mp4`)}`
+  );
+  assert.equal(mp4RedirectRes.status, 200, 'redirect is followed');
+  assert.deepEqual(Buffer.from(await mp4RedirectRes.arrayBuffer()), MP4);
+
+  const mp4HeaderRes = await fetch(
+    `${proxy.origin}/mp4-proxy?url=${encodeURIComponent(`${origin.origin}/hidden/movie.mp4`)}&headers=${encodeURIComponent(customHeaders)}`
+  );
+  assert.equal(mp4HeaderRes.status, 200, 'custom headers (Referer) forwarded upstream');
+  assert.match(mp4HeaderRes.headers.get('content-type'), /video\/mp4/, 'content-type guessed when upstream omits it');
+  assert.deepEqual(Buffer.from(await mp4HeaderRes.arrayBuffer()), MP4);
 
   console.log('All Node.js server integration checks passed.');
 } finally {

@@ -48,6 +48,8 @@ export function sendWebResponse(webResponse, req, res) {
   }
 
   if (req.method === 'HEAD' || !webResponse.body) {
+    // Release the upstream connection immediately for HEAD requests.
+    if (req.method === 'HEAD' && webResponse.body) webResponse.body.cancel().catch(() => {});
     res.end();
     return;
   }

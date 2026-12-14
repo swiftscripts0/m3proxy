@@ -5,6 +5,7 @@ import http from 'node:http';
 
 const PORT = 9911;
 const SEGMENT = Buffer.alloc(1024, 0x42); // fake ts bytes
+const MP4 = Buffer.alloc(4096, 0x24); // fake mp4 bytes
 
 const MEDIA_PLAYLIST = [
   '#EXTM3U',
@@ -43,6 +44,22 @@ http.createServer((req, res) => {
   } else if (path === '/echo') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ headers: req.headers }));
+  } else if (path === '/live/movie.mp4') {
+    const range = req.headers.range;
+    if (range === 'bytes=0-9') {
+      res.writeHead(206, {
+        'content-type': 'video/mp4',
+        'content-range': `bytes 0-9/${MP4.length}`,
+        'content-length': '10',
+      });
+      res.end(MP4.subarray(0, 10));
+    } else {
+      res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': String(MP4.length) });
+      res.end(MP4);
+    }
+  } else if (path === '/live/redirect.mp4') {
+    res.writeHead(302, { location: '/live/movie.mp4' });
+    res.end();
   } else if (path.startsWith('/live/') || path.startsWith('/abs/')) {
     res.writeHead(200, { 'content-type': 'video/mp2t' });
     res.end(SEGMENT);

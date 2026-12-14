@@ -3,15 +3,18 @@
 // Endpoints (all take ?url=<target>&headers=<json object with extra upstream headers>):
 //   /fetch       — forwards any response untouched (html renders as a page, json as json, ...)
 //   /m3u8-proxy  — fetches a playlist and rewrites every url inside it back through this proxy
+//   /mp4-proxy   — streams mp4 files (follows redirects, Range/seek support)
 //   /ts-proxy    — streams segments / keys / init sections / any binary through the proxy
 import { handleFetchProxy } from './handlers/fetch.js';
 import { handleM3u8Proxy } from './handlers/m3u8.js';
+import { handleMp4Proxy } from './handlers/mp4.js';
 import { handleTsProxy } from './handlers/ts.js';
 import { corsPreflight, errorResponse, withCors } from './utils.js';
 
 const ROUTES = {
   '/fetch': handleFetchProxy,
   '/m3u8-proxy': handleM3u8Proxy,
+  '/mp4-proxy': handleMp4Proxy,
   '/ts-proxy': handleTsProxy,
 };
 
@@ -25,7 +28,7 @@ export default {
 
     if (!route) {
       if (pathname === '/' && request.method === 'GET') return indexResponse(url.origin);
-      return errorResponse(`Unknown endpoint "${url.pathname}". Use /fetch, /m3u8-proxy or /ts-proxy.`, 404);
+      return errorResponse(`Unknown endpoint "${url.pathname}". Use /fetch, /m3u8-proxy, /mp4-proxy or /ts-proxy.`, 404);
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -56,6 +59,7 @@ function indexResponse(origin) {
     endpoints: {
       '/fetch': `${origin}/fetch?url=${encodeURIComponent('https://example.com/video/page.html')}&headers=${headers}`,
       '/m3u8-proxy': `${origin}/m3u8-proxy?url=${encodeURIComponent('https://example.com/video/master.m3u8')}&headers=${headers}`,
+      '/mp4-proxy': `${origin}/mp4-proxy?url=${encodeURIComponent('https://example.com/video/movie.mp4')}&headers=${headers}`,
       '/ts-proxy': `${origin}/ts-proxy?url=${encodeURIComponent('https://example.com/video/seg-1.ts')}&headers=${headers}`,
     },
     notes: [

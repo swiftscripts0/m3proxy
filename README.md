@@ -7,6 +7,7 @@ A small, fast, zero-dependency proxy for HLS streams (and any other URL) that ru
 | `/fetch` | `src/handlers/fetch.js` | Forwards any response untouched — HTML comes back as `text/html` (renders as the page, not code), JSON as `application/json`, etc. |
 | `/m3u8-proxy` | `src/handlers/m3u8.js` | Fetches an m3u8 playlist and rewrites **every** URL inside it back through this proxy |
 | `/ts-proxy` | `src/handlers/ts.js` | Streams segments, keys, init sections — any binary — through the proxy |
+| `/mp4-proxy` | `src/handlers/mp4.js` | Streams mp4 files for direct playback/downloads — follows redirects, forwards `Range` (seeking), sets `Accept-Ranges`/`video/mp4` |
 
 ## Usage
 
@@ -27,6 +28,9 @@ const url = "https://example.com/live/master.m3u8";
 
 // segment / key / init section
 `https://your-worker.workers.dev/ts-proxy?url=${encodeURIComponent(url)}&headers=${encodeURIComponent(JSON.stringify(headers))}`
+
+// mp4 file (progressive playback / download, follows redirects, supports seeking)
+`https://your-worker.workers.dev/mp4-proxy?url=${encodeURIComponent(url)}&headers=${encodeURIComponent(JSON.stringify(headers))}`
 ```
 
 ### Rewriting rules (`/m3u8-proxy`)
@@ -40,6 +44,14 @@ const url = "https://example.com/live/master.m3u8";
 - `skd://` / `data:` / other non-http schemes are left untouched
 - The custom headers you passed in are carried through into every rewritten url, so the whole chain uses them
 - Not a playlist after all (raw audio rendition etc.)? The body is passed through untouched.
+
+### MP4 playback (`/mp4-proxy`)
+
+- Same `?url=` / `?headers=` format as every other endpoint
+- Follows redirects (30x to CDNs / signed urls)
+- Forwards your client's `Range` header upstream and passes `206` + `Content-Range` back so seeking/scrubbing works in `<video>` players
+- Sends `Accept-Ranges: bytes` and defaults `Content-Type` to `video/mp4` when upstream omits them
+- Full-file (non-Range) responses are edge-cached like the other endpoints; Range responses always go upstream so partial data is exact
 
 ### Caching
 
@@ -89,6 +101,7 @@ src/node.js             Node.js HTTP server entrypoint
 src/handlers/fetch.js   /fetch
 src/handlers/m3u8.js    /m3u8-proxy
 src/handlers/ts.js      /ts-proxy
+src/handlers/mp4.js     /mp4-proxy
 src/rewrite.js          m3u8 rewriting logic
 src/utils.js            shared helpers (query parsing, headers, cors, cache)
 ```
