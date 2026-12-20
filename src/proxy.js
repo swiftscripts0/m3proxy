@@ -16,9 +16,12 @@ const nodeCrypto = require('node:crypto');
  *
  * Set PROXY_AES_KEY (64 hex chars = 32 bytes, the SAME key the proxy uses) in
  * this backend's env and every helper returns an encrypted link instead:
- *   <base>/m3u8-proxy?data=v1.<iv>.<ciphertext+tag>
- * (AES-256-GCM, 12-byte random iv, payload {"u":url,"h":headers} — see
- * encryptDataParam below; it must match src/crypto.js in the proxy.)
+ *   <base>/v1.<iv>.<ciphertext+tag>
+ * Everything after the domain is opaque — the encrypted payload carries the
+ * endpoint, the url and the headers:
+ *   {"u":url,"e":"/m3u8-proxy","h":{...}}
+ * (AES-256-GCM, 12-byte random iv — see encryptDataParam below; it must match
+ * src/crypto.js in the proxy.)
  *
  * These helpers are pure URL builders: they never request the destination,
  * and they make no assumptions about how the worker rewrites or serves the
@@ -128,19 +131,22 @@ function aesKey() {
 }
 
 /**
- * Encrypt a proxy payload into an opaque ?data= token (AES-256-GCM):
+ * Encrypt a proxy payload into an opaque whole-path token (AES-256-GCM):
  *   token = "v1." b64url(12-byte iv) "." b64url(ciphertext + 16-byte tag)
- * plaintext: compact JSON {"u": url, "h": headers} ("h" omitted when empty).
- * Must match src/crypto.js in the proxy exactly.
+ * plaintext: compact JSON {"u": url, "h": headers, "e": endpoint}
+ * ("h" omitted when empty). Must match src/crypto.js in the proxy exactly.
  * @param {string} url Absolute destination url.
  * @param {ProxyHeaders} headers Headers object (may be empty).
+ * @param {string} endpoint Proxy endpoint path (e.g. "/m3u8-proxy").
  * @returns {string | null} Token, or null when PROXY_AES_KEY is not configured.
  */
-function encryptDataParam(url, headers) {
+function encryptDataParam(url, headers, endpoint) {
   const key = aesKey();
   if (!key) return null;
   const normalized = normalizeHeaders(headers);
-  const payload = Object.keys(normalized).length > 0 ? { u: url, h: normalized } : { u: url };
+  const payload = { u: url };
+  if (Object.keys(normalized).length > 0) payload.h = normalized;
+  if (endpoint) payload.e = endpoint;
   const iv = nodeCrypto.randomBytes(12);
   const cipher = nodeCrypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([
@@ -153,7 +159,7 @@ function encryptDataParam(url, headers) {
 }
 
 /**
- * Shared URL assembly for all endpoints — encrypted ?data= links when
+ * Shared URL assembly for all endpoints — an opaque whole-path token when
  * PROXY_AES_KEY is set, plain url/headers links otherwise.
  * @param {string} endpoint Path with a leading slash (`/m3u8-proxy`, `/mp4-proxy`, `/fetch`).
  * @param {string} url Raw destination url.
@@ -162,8 +168,8 @@ function encryptDataParam(url, headers) {
  */
 function proxyUrl(endpoint, url, headers) {
   const destination = validateDestination(url);
-  const token = encryptDataParam(destination, headers);
-  if (token) return `${PROXY_BASE_URL}${endpoint}?data=${token}`;
+  const token = encryptDataParam(destination, headers, endpoint);
+  if (token) return `${PROXY_BASE_URL}/${token}`;
   return `${PROXY_BASE_URL}${endpoint}${buildQuery({
     url: destination,
     headers: JSON.stringify(normalizeHeaders(headers)),

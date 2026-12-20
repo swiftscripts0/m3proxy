@@ -180,15 +180,15 @@ export function buildProxyUrl(origin, endpoint, targetUrl, rawHeaders, extraQuer
 
 /**
  * Builds a rewritten child url in whichever mode the incoming request used.
- * - encrypted (link.seal set): `<origin><endpoint>?data=<fresh AES token>[&extra]`
- *   — the child url + headers are re-encrypted, nothing readable is added.
+ * - encrypted (link.seal set): `<origin>/<token>[?extra]` — the whole child
+ *   link is one opaque path token; the endpoint travels inside the payload.
  * - plain: `<origin><endpoint>?url=...&headers=...` exactly like before.
  * `link` is the parseProxyRequest result (uses link.seal / link.rawHeaders / link.headers).
  */
 export async function buildProxiedUrl(origin, endpoint, targetUrl, link, extraQuery) {
   if (link && link.seal) {
-    const token = await encryptToken(link.seal.secret, targetUrl, link.headers);
-    return `${origin}${endpoint}?data=${token}${extraQuery ? `&${extraQuery}` : ''}`;
+    const token = await encryptToken(link.seal.secret, targetUrl, link.headers, endpoint);
+    return `${origin}/${token}${extraQuery ? `?${extraQuery}` : ''}`;
   }
   return buildProxyUrl(origin, endpoint, targetUrl, link && link.rawHeaders, extraQuery);
 }

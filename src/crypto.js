@@ -6,8 +6,10 @@
 //   token := "v1." base64url(iv) "." base64url(ciphertext || tag)
 //
 //   - AES-256-GCM, 96-bit (12 byte) random iv per token, 128-bit auth tag
-//   - plaintext: compact JSON {"u":"<absolute url>","h":{...headers}}
-//     ("h" is omitted when there are no custom headers)
+//   - plaintext: compact JSON {"u":"<absolute url>","h":{...headers},"e":"/endpoint"}
+//     ("h" is omitted when there are no custom headers; "e" is the proxy
+//      endpoint and is present when the token is used as a whole-path link:
+//      https://host/<token> — everything after the domain is opaque)
 //   - base64url: RFC 4648 §5 alphabet (+/ -> -_), no padding
 //
 // The key never leaves the server: it lives in PROXY_AES_KEY (hex, 64 chars =
@@ -55,16 +57,20 @@ function getKey(secret) {
 }
 
 /**
- * Encrypts a proxy link payload into an opaque `data` token.
+ * Encrypts a proxy link payload into an opaque token.
  * @param {string} secret PROXY_AES_KEY (64 hex chars).
  * @param {string} url Absolute target url.
  * @param {Record<string, string>} [headers] Custom upstream headers (may be empty).
- * @returns {Promise<string>} "v1.<iv>.<ciphertext+tag>" token for ?data=
+ * @param {string} [endpoint] Proxy endpoint path (e.g. "/m3u8-proxy"); embedded
+ *   in the payload so the token can be used as a whole-path link.
+ * @returns {Promise<string>} "v1.<iv>.<ciphertext+tag>" token.
  */
-export async function encryptToken(secret, url, headers) {
+export async function encryptToken(secret, url, headers, endpoint) {
   const key = await getKey(secret);
   const hasHeaders = headers && typeof headers === 'object' && Object.keys(headers).length > 0;
-  const payload = hasHeaders ? { u: url, h: headers } : { u: url };
+  const payload = { u: url };
+  if (hasHeaders) payload.h = headers;
+  if (endpoint) payload.e = endpoint;
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encrypted = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
@@ -75,7 +81,8 @@ export async function encryptToken(secret, url, headers) {
 }
 
 /**
- * Decrypts a `data` token back into { url, headers }.
+ * Decrypts a token back into { url, headers, endpoint }.
+ * `endpoint` is null when the payload did not carry one (e.g. ?data= links).
  * Throws when the token is malformed, was made with a different key, or was
  * tampered with (GCM auth tag mismatch).
  */
@@ -91,5 +98,6 @@ export async function decryptToken(secret, token) {
   return {
     url: payload.u,
     headers: payload.h && typeof payload.h === 'object' && !Array.isArray(payload.h) ? payload.h : {},
+    endpoint: typeof payload.e === 'string' ? payload.e : null,
   };
 }
