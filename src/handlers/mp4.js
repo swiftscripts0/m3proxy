@@ -23,7 +23,7 @@ import {
 const DEFAULT_CACHE_CONTROL = 'public, max-age=86400';
 
 export async function handleMp4Proxy(request, env, ctx) {
-  const parsed = parseProxyRequest(request);
+  const parsed = await parseProxyRequest(request, env);
   if (parsed.error) return errorResponse(parsed.error, 400);
 
   // Range requests always go upstream untouched (no edge cache reads/writes)

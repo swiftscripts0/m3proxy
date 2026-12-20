@@ -1,5 +1,7 @@
 'use strict';
 
+const nodeCrypto = require('node:crypto');
+
 /**
  * Proxy helpers — build URLs for the shared proxy worker so any scraper can
  * serve manifests / fetch resources through it instead of hitting origins
@@ -11,6 +13,12 @@
  *   /mp4-proxy?url=<encoded>&headers=<encoded JSON>    mp4/progressive media proxy
  *   /fetch?url=<encoded>&headers=<encoded JSON>        general fetch proxy
  *   /ts-proxy?url=<encoded>&headers=<encoded JSON>     segment/binary proxy
+ *
+ * Set PROXY_AES_KEY (64 hex chars = 32 bytes, the SAME key the proxy uses) in
+ * this backend's env and every helper returns an encrypted link instead:
+ *   <base>/m3u8-proxy?data=v1.<iv>.<ciphertext+tag>
+ * (AES-256-GCM, 12-byte random iv, payload {"u":url,"h":headers} — see
+ * encryptDataParam below; it must match src/crypto.js in the proxy.)
  *
  * These helpers are pure URL builders: they never request the destination,
  * and they make no assumptions about how the worker rewrites or serves the
@@ -110,13 +118,56 @@ function buildQuery(params) {
 }
 
 /**
- * Shared URL assembly for all endpoints.
- * @param {string} endpoint Path with a leading slash (`/m3u8-proxy`, `/mp4-proxy` or `/fetch`).
- * @param {Record<string, string>} params Raw (unencoded) query values.
+ * Validates the PROXY_AES_KEY env value; returns the key Buffer or null.
+ * @returns {Buffer | null}
+ */
+function aesKey() {
+  const hex = String(process.env.PROXY_AES_KEY || '').trim();
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) return null;
+  return Buffer.from(hex, 'hex');
+}
+
+/**
+ * Encrypt a proxy payload into an opaque ?data= token (AES-256-GCM):
+ *   token = "v1." b64url(12-byte iv) "." b64url(ciphertext + 16-byte tag)
+ * plaintext: compact JSON {"u": url, "h": headers} ("h" omitted when empty).
+ * Must match src/crypto.js in the proxy exactly.
+ * @param {string} url Absolute destination url.
+ * @param {ProxyHeaders} headers Headers object (may be empty).
+ * @returns {string | null} Token, or null when PROXY_AES_KEY is not configured.
+ */
+function encryptDataParam(url, headers) {
+  const key = aesKey();
+  if (!key) return null;
+  const normalized = normalizeHeaders(headers);
+  const payload = Object.keys(normalized).length > 0 ? { u: url, h: normalized } : { u: url };
+  const iv = nodeCrypto.randomBytes(12);
+  const cipher = nodeCrypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([
+    cipher.update(Buffer.from(JSON.stringify(payload), 'utf8')),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+  const b64url = (buf) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `v1.${b64url(iv)}.${b64url(encrypted)}`;
+}
+
+/**
+ * Shared URL assembly for all endpoints — encrypted ?data= links when
+ * PROXY_AES_KEY is set, plain url/headers links otherwise.
+ * @param {string} endpoint Path with a leading slash (`/m3u8-proxy`, `/mp4-proxy`, `/fetch`).
+ * @param {string} url Raw destination url.
+ * @param {ProxyHeaders | undefined} headers Optional upstream headers.
  * @returns {string} The complete proxy URL.
  */
-function proxyUrl(endpoint, params) {
-  return `${PROXY_BASE_URL}${endpoint}${buildQuery(params)}`;
+function proxyUrl(endpoint, url, headers) {
+  const destination = validateDestination(url);
+  const token = encryptDataParam(destination, headers);
+  if (token) return `${PROXY_BASE_URL}${endpoint}?data=${token}`;
+  return `${PROXY_BASE_URL}${endpoint}${buildQuery({
+    url: destination,
+    headers: JSON.stringify(normalizeHeaders(headers)),
+  })}`;
 }
 
 /**
@@ -132,10 +183,7 @@ function proxyUrl(endpoint, params) {
  * @throws {TypeError} If `url` is missing or not a valid http/https URL.
  */
 function proxyM3U8(url, headers) {
-  return proxyUrl('/m3u8-proxy', {
-    url: validateDestination(url),
-    headers: JSON.stringify(normalizeHeaders(headers)),
-  });
+  return proxyUrl('/m3u8-proxy', url, headers);
 }
 
 /**
@@ -152,10 +200,7 @@ function proxyM3U8(url, headers) {
  * @throws {TypeError} If `url` is missing or not a valid http/https URL.
  */
 function proxyMP4(url, headers) {
-  return proxyUrl('/mp4-proxy', {
-    url: validateDestination(url),
-    headers: JSON.stringify(normalizeHeaders(headers)),
-  });
+  return proxyUrl('/mp4-proxy', url, headers);
 }
 
 /**
@@ -171,10 +216,7 @@ function proxyMP4(url, headers) {
  * @throws {TypeError} If `url` is missing or not a valid http/https URL.
  */
 function proxyFetch(url, headers) {
-  return proxyUrl('/fetch', {
-    url: validateDestination(url),
-    headers: JSON.stringify(normalizeHeaders(headers)),
-  });
+  return proxyUrl('/fetch', url, headers);
 }
 
 /**
@@ -227,6 +269,7 @@ module.exports = {
   proxyM3U8,
   proxyMP4,
   proxyFetch,
+  encryptDataParam,
   PROXY_BASE_URL,
   RETURN_VIA_PROXY,
   FETCH_VIA_PROXY,

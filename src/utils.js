@@ -1,4 +1,5 @@
 // Shared helpers used by every proxy endpoint.
+import { decryptToken, encryptToken } from './crypto.js';
 
 // Headers that are never forwarded to the upstream server.
 // accept-encoding is dropped on purpose: the Workers runtime then decompresses
@@ -53,43 +54,74 @@ const EXTENSION_TYPES = {
 };
 
 /**
- * Parses `?url=<target>&headers=<json>` from the incoming request.
- * Returns `{ target, headers, rawHeaders }` or `{ error }`.
- * `rawHeaders` is the original headers query param (or null) — it is what gets
- * embedded into every rewritten playlist url so the whole chain uses the same
- * upstream headers.
+ * Validates/normalizes a raw target url string.
+ * Returns `{ target }` or `{ error }`.
  */
-export function parseProxyRequest(request) {
-  const { searchParams } = new URL(request.url);
-
-  const rawUrl = searchParams.get('url');
-  if (!rawUrl) return { error: 'Missing required "url" query parameter.' };
-
-  // Tolerate protocol-relative urls like //host/path.
-  const normalized = rawUrl.startsWith('//') ? 'https:' + rawUrl : rawUrl;
-
+function normalizeTarget(raw) {
   let target;
   try {
-    target = new URL(normalized);
+    target = new URL(raw);
   } catch {
     return { error: 'Invalid "url" query parameter.' };
   }
   if (target.protocol !== 'http:' && target.protocol !== 'https:') {
     return { error: 'Only http and https urls can be proxied.' };
   }
+  return { target };
+}
+
+/**
+ * Parses the target url + custom headers from the incoming request.
+ *
+ * Two link formats are accepted:
+ *   ?url=<target>&headers=<json>    plain (legacy/testing)
+ *   ?data=<AES-256-GCM token>       encrypted (built by the backend; needs PROXY_AES_KEY)
+ *
+ * Returns `{ target, headers, rawHeaders, seal }` or `{ error }`:
+ * - plain:     `rawHeaders` is the original headers query param (or null) and
+ *              `seal` is null — rewritten urls carry the same plain params.
+ * - encrypted: `seal` is `{ secret }` — rewritten urls re-encrypt each child
+ *              url + headers into a fresh ?data= token, so neither the
+ *              upstream urls nor the custom headers ever appear in plaintext.
+ */
+export async function parseProxyRequest(request, env) {
+  const { searchParams } = new URL(request.url);
+
+  const data = searchParams.get('data');
+  if (data) {
+    const secret = env && env.PROXY_AES_KEY;
+    if (!secret) {
+      return { error: 'Encrypted "data" link received but PROXY_AES_KEY is not configured on this proxy.' };
+    }
+    try {
+      const { url: targetUrl, headers } = await decryptToken(secret, data);
+      const parsed = normalizeTarget(targetUrl);
+      if (parsed.error) return { error: 'Decrypted payload does not contain a valid http(s) url.' };
+      return { target: parsed.target, headers, rawHeaders: null, seal: { secret } };
+    } catch {
+      return { error: 'Could not decrypt "data" (wrong key or tampered token).' };
+    }
+  }
+
+  const rawUrl = searchParams.get('url');
+  if (!rawUrl) return { error: 'Missing required "url" (or encrypted "data") query parameter.' };
+
+  // Tolerate protocol-relative urls like //host/path.
+  const parsed = normalizeTarget(rawUrl.startsWith('//') ? 'https:' + rawUrl : rawUrl);
+  if (parsed.error) return parsed;
 
   const rawHeaders = searchParams.get('headers') || null;
   let headers = {};
   if (rawHeaders) {
     try {
-      const parsed = JSON.parse(rawHeaders);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) headers = parsed;
+      const parsedJson = JSON.parse(rawHeaders);
+      if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)) headers = parsedJson;
     } catch {
       // Bad json -> just proxy without the custom headers.
     }
   }
 
-  return { target, headers, rawHeaders };
+  return { target: parsed.target, headers, rawHeaders, seal: null };
 }
 
 /**
@@ -144,6 +176,21 @@ export function buildProxyUrl(origin, endpoint, targetUrl, rawHeaders, extraQuer
   if (rawHeaders) proxied += `&headers=${encodeURIComponent(rawHeaders)}`;
   if (extraQuery) proxied += `&${extraQuery}`;
   return proxied;
+}
+
+/**
+ * Builds a rewritten child url in whichever mode the incoming request used.
+ * - encrypted (link.seal set): `<origin><endpoint>?data=<fresh AES token>[&extra]`
+ *   — the child url + headers are re-encrypted, nothing readable is added.
+ * - plain: `<origin><endpoint>?url=...&headers=...` exactly like before.
+ * `link` is the parseProxyRequest result (uses link.seal / link.rawHeaders / link.headers).
+ */
+export async function buildProxiedUrl(origin, endpoint, targetUrl, link, extraQuery) {
+  if (link && link.seal) {
+    const token = await encryptToken(link.seal.secret, targetUrl, link.headers);
+    return `${origin}${endpoint}?data=${token}${extraQuery ? `&${extraQuery}` : ''}`;
+  }
+  return buildProxyUrl(origin, endpoint, targetUrl, link && link.rawHeaders, extraQuery);
 }
 
 /** Copies upstream response headers, dropping hop-by-hop/security ones. */

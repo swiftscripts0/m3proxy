@@ -65,6 +65,7 @@ function indexResponse(origin) {
     notes: [
       'headers is optional: encodeURIComponent(JSON.stringify({ "Referer": "...", "User-Agent": "..." }))',
       'custom headers are forwarded upstream and carried into every rewritten playlist url',
+      'encrypted links: use ?data=<token> (AES-256-GCM, PROXY_AES_KEY) instead of url/headers — rewritten urls are re-encrypted automatically',
     ],
   }, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8' } }));
 }

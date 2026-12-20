@@ -20,7 +20,7 @@ const DEFAULT_CACHE_CONTROL = 'public, max-age=86400';
 
 export async function handleTsProxy(request, env, ctx) {
   const { origin } = new URL(request.url);
-  const parsed = parseProxyRequest(request);
+  const parsed = await parseProxyRequest(request, env);
   if (parsed.error) return errorResponse(parsed.error, 400);
 
   // Range requests always go upstream untouched (no edge cache reads/writes)
@@ -40,9 +40,9 @@ export async function handleTsProxy(request, env, ctx) {
     if (upstream.ok && contentType.includes('mpegurl')) {
       // A playlist reached the segment proxy: rewrite it before returning.
       const text = await upstream.text();
-      const body = rewritePlaylist({
+      const body = await rewritePlaylist({
         baseUrl: upstream.url || parsed.target.toString(),
-        rawHeaders: parsed.rawHeaders,
+        link: parsed,
         origin,
         playlist: text,
       });

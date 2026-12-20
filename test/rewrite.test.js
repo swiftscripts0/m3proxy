@@ -24,9 +24,9 @@ const master = [
   '#EXT-X-CONTENT-STEERING:SERVER-URI="/steering.json"',
 ].join('\n');
 
-const masterOut = rewritePlaylist({
+const masterOut = await rewritePlaylist({
   baseUrl: 'https://up.example.com/live/master.m3u8',
-  rawHeaders: headers,
+  link: { rawHeaders: headers, seal: null },
   origin,
   playlist: master,
 });
@@ -55,9 +55,9 @@ const media = [
   "#EXT-X-KEY:METHOD=FAIRPLAY,URI='skd://keyserver/123'",
 ].join('\n');
 
-const mediaOut = rewritePlaylist({
+const mediaOut = await rewritePlaylist({
   baseUrl: 'https://up.example.com/live/720/playlist.m3u8',
-  rawHeaders: null,
+  link: { rawHeaders: null, seal: null },
   origin,
   playlist: media,
 });

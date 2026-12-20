@@ -107,8 +107,8 @@ function startOrigin() {
   });
 }
 
-function startProxy() {
-  const server = createNodeServer();
+function startProxy(options = {}) {
+  const server = createNodeServer(options);
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address();
@@ -269,6 +269,44 @@ try {
   const subsPlaylistRes = await fetch(/URI="([^"]+)"/.exec(subsLine)[1]);
   assert.equal(subsPlaylistRes.status, 200);
   assert.match(await subsPlaylistRes.text(), /^#EXTM3U/);
+
+  // 9. Encrypted ?data= links (AES-256-GCM): the backend builds the token, the
+  //    proxy decrypts it and re-encrypts every rewritten child url.
+  const TEST_KEY = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
+  const { encryptToken, decryptToken } = await import('../src/crypto.js');
+  const proxy2 = await startProxy({ env: { PROXY_AES_KEY: TEST_KEY } });
+  try {
+    const token = await encryptToken(TEST_KEY, `${origin.origin}/live/master.m3u8`, { Referer: 'https://ref.example.com/' });
+    const encRes = await fetch(`${proxy2.origin}/m3u8-proxy?data=${encodeURIComponent(token)}`);
+    assert.equal(encRes.status, 200);
+    const encText = await encRes.text();
+    assert.match(encText, /^#EXTM3U/);
+    assert.ok(!encText.includes('/live/'), 'no plaintext upstream urls in the rewritten playlist');
+    assert.ok(!encText.includes('ref.example.com'), 'custom headers not leaked in the rewritten playlist');
+
+    const dataLine = encText.split('\n').find((l) => l.includes('?data=v1.'));
+    assert.ok(dataLine, 'rewritten urls are encrypted');
+    const childToken = /data=(v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(dataLine)[1];
+    const child = await decryptToken(TEST_KEY, childToken);
+    assert.equal(child.url, `${origin.origin}/live/media/playlist.m3u8`);
+    assert.deepEqual(child.headers, { Referer: 'https://ref.example.com/' });
+
+    const childRes = await fetch(`${proxy2.origin}/m3u8-proxy?data=${encodeURIComponent(childToken)}`);
+    assert.equal(childRes.status, 200);
+    assert.match(await childRes.text(), /^#EXTM3U/);
+
+    const tampered = childToken.slice(0, -4) + 'AAAA';
+    const badRes = await fetch(`${proxy2.origin}/m3u8-proxy?data=${encodeURIComponent(tampered)}`);
+    assert.equal(badRes.status, 400);
+
+    const plainRes = await fetch(`${proxy2.origin}/fetch?url=${encodeURIComponent(`${origin.origin}/page.html`)}`);
+    assert.equal(plainRes.status, 200, 'plain links still work alongside encrypted ones');
+
+    const noKeyRes = await fetch(`${proxy.origin}/m3u8-proxy?data=${encodeURIComponent(token)}`);
+    assert.equal(noKeyRes.status, 400, 'data links rejected when PROXY_AES_KEY is not configured');
+  } finally {
+    await new Promise((r) => proxy2.server.close(r));
+  }
 
   console.log('All Node.js server integration checks passed.');
 } finally {

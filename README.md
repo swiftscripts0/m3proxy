@@ -54,6 +54,22 @@ const url = "https://example.com/live/master.m3u8";
 - Sends `Accept-Ranges: bytes` and defaults `Content-Type` to `video/mp4` when upstream omits them
 - Full-file (non-Range) responses are edge-cached like the other endpoints; Range responses always go upstream so partial data is exact
 
+### Encrypted links (`?data=`)
+
+Set a 32-byte AES-256 key on the proxy (`npx wrangler secret put PROXY_AES_KEY` for the worker, `PROXY_AES_KEY` env for the Node server) **and** on the backend that builds links. Links then look like:
+
+```
+https://proxy/m3u8-proxy?data=v1.<iv>.<ciphertext>
+```
+
+- Algorithm: **AES-256-GCM** via the built-in Web Crypto (`crypto.subtle`) — zero dependencies, works on Workers and Node identically
+- 12-byte random IV per link, 128-bit auth tag (GCM detects tampering)
+- Plaintext payload: compact JSON `{"u":"<target url>","h":{...headers}}` (`h` omitted when there are no custom headers)
+- Token: `v1.` + base64url(iv) + `.` + base64url(ciphertext‖tag) — base64url alphabet, no padding
+- The proxy decrypts with the same key and **re-encrypts every rewritten child url** (segments, playlists, subtitles) — upstream urls, custom headers and the key never appear in plaintext anywhere
+- Plain `?url=&headers=` links keep working for legacy/testing (plain in → plain out); wrong-key or tampered tokens get a `400`
+- `src/proxy.js` (the backend helper) encrypts automatically when its `PROXY_AES_KEY` is set — `proxyM3U8`/`proxyMP4`/`proxyFetch` then emit `?data=` links
+
 ### Caching
 
 Responses are cached on Cloudflare's edge (Cache API) and served with `Cache-Control`:

@@ -2,6 +2,11 @@ name = "cfprox"
 main = "src/index.js"
 compatibility_date = "2025-05-01"
 
+# Encrypted links (optional): set a 32-byte AES-256 key as a secret and the
+# proxy accepts/produces opaque ?data= tokens instead of plain url/headers:
+#   npx wrangler secret put PROXY_AES_KEY     # paste 64 hex chars (openssl rand -hex 32)
+# The backend that builds the links must use the same key (see README).
+
 # Deployed to <name>.<subdomain>.workers.dev by default.
 # To run it on your own domain instead, uncomment and fill in:
 # routes = [

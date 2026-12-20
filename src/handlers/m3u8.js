@@ -9,7 +9,7 @@
 // #EXTM3U playlist so hls.js can load it as a subtitle track instead of failing
 // with "levelParsingError: Missing format identifier #EXTM3U".
 import {
-  buildProxyUrl,
+  buildProxiedUrl,
   buildUpstreamHeaders,
   cacheMatch,
   cachePut,
@@ -30,7 +30,7 @@ const DEFAULT_CACHE_CONTROL = 'public, max-age=6';
 
 export async function handleM3u8Proxy(request, env, ctx) {
   const { origin, searchParams } = new URL(request.url);
-  const parsed = parseProxyRequest(request);
+  const parsed = await parseProxyRequest(request, env);
   if (parsed.error) return errorResponse(parsed.error, 400);
   // &wrapVtt=1 -> serve a raw subtitle file as a wrapped HLS playlist (see header).
   const wrapSubtitles = searchParams.get('wrapVtt') === '1';
@@ -74,7 +74,7 @@ export async function handleM3u8Proxy(request, env, ctx) {
 
   let response;
   if (PLAYLIST_SNIFF.test(text) || contentType.includes('mpegurl')) {
-    const body = rewritePlaylist({ baseUrl, rawHeaders: parsed.rawHeaders, origin, playlist: text });
+    const body = await rewritePlaylist({ baseUrl, link: parsed, origin, playlist: text });
     response = new Response(body, {
       status: 200,
       headers: { 'content-type': PLAYLIST_CONTENT_TYPE, 'cache-control': cacheControl },
@@ -83,7 +83,7 @@ export async function handleM3u8Proxy(request, env, ctx) {
     // Raw subtitle file requested as a subtitle playlist: wrap it in a minimal
     // single-segment VOD playlist whose only segment is the proxied raw
     // subtitle (no wrapVtt flag -> served as plain WebVTT/SRT text).
-    const segmentUrl = buildProxyUrl(origin, '/m3u8-proxy', baseUrl, parsed.rawHeaders);
+    const segmentUrl = await buildProxiedUrl(origin, '/m3u8-proxy', baseUrl, parsed);
     response = new Response(subtitlePlaylistFor(segmentUrl), {
       status: 200,
       headers: { 'content-type': PLAYLIST_CONTENT_TYPE, 'cache-control': cacheControl },
