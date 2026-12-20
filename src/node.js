@@ -3,6 +3,7 @@
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
+import dotenv from 'dotenv';
 import worker from './index.js';
 
 function firstHeaderValue(value) {
@@ -98,12 +99,17 @@ export function createNodeServer({ env = process.env, fallbackHost } = {}) {
 const entryPath = process.env.pm_exec_path || process.argv[1];
 const isMain = entryPath && import.meta.url === pathToFileURL(entryPath).href;
 if (isMain) {
+  const envResult = dotenv.config({ quiet: true });
+  const envStatus = envResult.error
+    ? (envResult.error.code === 'ENOENT' ? 'no .env file found, using process environment' : `failed to load .env: ${envResult.error.message}`)
+    : `.env loaded and read (${Object.keys(envResult.parsed || {}).length} vars)`;
+
   const port = Number(process.env.PORT || 8787);
   const host = process.env.HOST || '0.0.0.0';
   const server = createNodeServer({ fallbackHost: `${host}:${port}` });
 
   server.listen(port, host, () => {
-    console.log(`cfprox listening on http://${host}:${port}`);
+    console.log(`cfprox listening on http://${host}:${port} (${envStatus})`);
   });
 
   const shutdown = () => {
