@@ -31,8 +31,8 @@ export default {
       if (pathname === '/' && request.method === 'GET') return indexResponse(url.origin);
 
       // Not a known route: treat the whole path as an encrypted link token
-      // (/v1.<iv>.<ciphertext>) whose payload carries the endpoint, url and
-      // headers — everything after the domain is opaque.
+      // (/<letters>) whose payload carries the endpoint, url and headers —
+      // everything after the domain is opaque.
       const sealed = await unwrapSealedPath(request, url, pathname, env);
       if (sealed.error) return errorResponse(sealed.error, sealed.status);
       if (!sealed.request) {
@@ -67,7 +67,7 @@ async function runRoute(request, route, method, env, ctx) {
 
 /**
  * Decrypts an encrypted path link. The whole path after the domain is one
- * opaque token: /v1.<iv>.<ciphertext> -> { endpoint, url, headers }.
+ * opaque letter-only token: /<letters> -> { endpoint, url, headers }.
  *
  * Returns { request, route } where the internal request points at the real
  * endpoint with the token kept in ?data= (so handlers know the link was
@@ -79,7 +79,7 @@ async function runRoute(request, route, method, env, ctx) {
  */
 async function unwrapSealedPath(request, url, pathname, env) {
   const token = pathname.replace(/^\/+/, '');
-  if (!/^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) return { request: null };
+  if (!/^[A-Za-z]{40,}$/.test(token)) return { request: null };
 
   const secret = env && env.PROXY_AES_KEY;
   if (!secret) {
@@ -122,7 +122,7 @@ function indexResponse(origin) {
     notes: [
       'headers is optional: encodeURIComponent(JSON.stringify({ "Referer": "...", "User-Agent": "..." }))',
       'custom headers are forwarded upstream and carried into every rewritten playlist url',
-      'encrypted links: everything after the domain is one opaque /v1.<iv>.<ciphertext> path token (AES-256-GCM, PROXY_AES_KEY) — endpoint, url and headers all live inside; rewritten child urls are re-encrypted automatically',
+      'encrypted links: everything after the domain is one opaque /<letters> path token (AES-256-GCM, PROXY_AES_KEY) — endpoint, url and headers all live inside; rewritten child urls are re-encrypted automatically',
     ],
   }, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8' } }));
 }
