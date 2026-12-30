@@ -16,12 +16,11 @@ const nodeCrypto = require('node:crypto');
  *
  * Set PROXY_AES_KEY (64 hex chars = 32 bytes, the SAME key the proxy uses) in
  * this backend's env and every helper returns an encrypted link instead:
- *   <base>/v1.<iv>.<ciphertext+tag>
+ *   <base>/<random-looking letters>
  * Everything after the domain is opaque — the encrypted payload carries the
- * endpoint, the url and the headers:
- *   {"u":url,"e":"/m3u8-proxy","h":{...}}
- * (AES-256-GCM, 12-byte random iv — see encryptDataParam below; it must match
- * src/crypto.js in the proxy.)
+ * endpoint, the url and the headers in a compact binary format.
+ * (AES-256-GCM, 12-byte random iv, Base52 A-Za-z — see encryptDataParam below;
+ * it must match src/crypto.js in the proxy.)
  *
  * These helpers are pure URL builders: they never request the destination,
  * and they make no assumptions about how the worker rewrites or serves the
@@ -130,11 +129,79 @@ function aesKey() {
   return Buffer.from(hex, 'hex');
 }
 
+const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const TOKEN_ENDPOINTS = new Map([
+  [null, 0],
+  ['/fetch', 1],
+  ['/m3u8-proxy', 2],
+  ['/mp4-proxy', 3],
+  ['/ts-proxy', 4],
+]);
+
+function bytesToLetters(buf) {
+  let n = 1n;
+  for (let i = 0; i < buf.length; i++) {
+    n = (n << 8n) | BigInt(buf[i]);
+  }
+  const chars = [];
+  while (n > 0n) {
+    chars.push(TOKEN_ALPHABET[Number(n % 52n)]);
+    n /= 52n;
+  }
+  return chars.reverse().join('');
+}
+
+function packPayload(url, headers, endpoint) {
+  const urlBuf = Buffer.from(url, 'utf8');
+  if (urlBuf.length > 0xffff) throw new Error('proxy: url too long');
+
+  const ep = endpoint || null;
+  const epCode = TOKEN_ENDPOINTS.has(ep) ? TOKEN_ENDPOINTS.get(ep) : 255;
+  const epBuf = epCode === 255 ? Buffer.from(ep, 'utf8') : null;
+  if (epBuf && epBuf.length > 0xff) throw new Error('proxy: endpoint too long');
+
+  const entries = headers && typeof headers === 'object' ? Object.entries(headers) : [];
+  if (entries.length > 0xff) throw new Error('proxy: too many headers');
+
+  let size = 1 + (epBuf ? 1 + epBuf.length : 0) + 2 + urlBuf.length + 1;
+  const encodedHeaders = [];
+  for (const [k, v] of entries) {
+    const kb = Buffer.from(String(k), 'utf8');
+    const vb = Buffer.from(String(v), 'utf8');
+    if (kb.length > 0xff || vb.length > 0xffff) throw new Error('proxy: header too large');
+    encodedHeaders.push([kb, vb]);
+    size += 1 + kb.length + 2 + vb.length;
+  }
+
+  const out = Buffer.allocUnsafe(size);
+  let o = 0;
+  out[o++] = epCode;
+  if (epBuf) {
+    out[o++] = epBuf.length;
+    epBuf.copy(out, o);
+    o += epBuf.length;
+  }
+  out.writeUInt16BE(urlBuf.length, o);
+  o += 2;
+  urlBuf.copy(out, o);
+  o += urlBuf.length;
+  out[o++] = encodedHeaders.length;
+  for (const [kb, vb] of encodedHeaders) {
+    out[o++] = kb.length;
+    kb.copy(out, o);
+    o += kb.length;
+    out.writeUInt16BE(vb.length, o);
+    o += 2;
+    vb.copy(out, o);
+    o += vb.length;
+  }
+  return out;
+}
+
 /**
- * Encrypt a proxy payload into an opaque whole-path token (AES-256-GCM):
- *   token = "v1." b64url(12-byte iv) "." b64url(ciphertext + 16-byte tag)
- * plaintext: compact JSON {"u": url, "h": headers, "e": endpoint}
- * ("h" omitted when empty). Must match src/crypto.js in the proxy exactly.
+ * Encrypt a proxy payload into an opaque letter-only whole-path token (AES-256-GCM):
+ *   token = base52(12-byte iv || ciphertext || 16-byte tag)
+ * Must match src/crypto.js in the proxy exactly.
  * @param {string} url Absolute destination url.
  * @param {ProxyHeaders} headers Headers object (may be empty).
  * @param {string} endpoint Proxy endpoint path (e.g. "/m3u8-proxy").
@@ -144,18 +211,11 @@ function encryptDataParam(url, headers, endpoint) {
   const key = aesKey();
   if (!key) return null;
   const normalized = normalizeHeaders(headers);
-  const payload = { u: url };
-  if (Object.keys(normalized).length > 0) payload.h = normalized;
-  if (endpoint) payload.e = endpoint;
+  const plain = packPayload(url, normalized, endpoint);
   const iv = nodeCrypto.randomBytes(12);
   const cipher = nodeCrypto.createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([
-    cipher.update(Buffer.from(JSON.stringify(payload), 'utf8')),
-    cipher.final(),
-    cipher.getAuthTag(),
-  ]);
-  const b64url = (buf) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return `v1.${b64url(iv)}.${b64url(encrypted)}`;
+  const raw = Buffer.concat([iv, cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  return bytesToLetters(raw);
 }
 
 /**
