@@ -14,6 +14,7 @@ import {
   cacheMatch,
   cachePut,
   errorResponse,
+  fetchUpstream,
   guessContentType,
   isAutoDecodedEncoding,
   parseProxyRequest,
@@ -38,11 +39,11 @@ export async function handleM3u8Proxy(request, env, ctx) {
   const cached = await cacheMatch(ctx, request);
   if (cached) return withCors(cached);
 
-  const upstream = await fetch(parsed.target.toString(), {
+  const upstream = await fetchUpstream(parsed.target.toString(), {
     method: 'GET',
     headers: buildUpstreamHeaders(parsed.headers),
     redirect: 'follow',
-  });
+  }, request.signal);
 
   if (!upstream.ok) {
     const headers = passthroughHeaders(upstream.headers);
