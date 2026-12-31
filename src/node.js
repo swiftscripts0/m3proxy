@@ -1,7 +1,7 @@
 // Node.js HTTP server entrypoint for cfprox (VPS / self-hosted deployments).
 // Reuses the exact same Web Fetch router and handlers as the Cloudflare Worker.
 import http from 'node:http';
-import { Readable } from 'node:stream';
+import { Readable, pipeline } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import worker from './index.js';
@@ -17,7 +17,7 @@ function firstHeaderValue(value) {
  * X-Forwarded-Proto / X-Forwarded-Host so rewritten playlist URLs use the
  * public origin when running behind a reverse proxy (Nginx, Caddy, etc.).
  */
-export function toWebRequest(req, fallbackHost = '127.0.0.1:8787') {
+export function toWebRequest(req, fallbackHost = '127.0.0.1:8787', signal) {
   const proto = firstHeaderValue(req.headers['x-forwarded-proto']) || (req.socket?.encrypted ? 'https' : 'http');
   const host = firstHeaderValue(req.headers['x-forwarded-host']) || req.headers.host || fallbackHost;
   const rawPath = req.url || '/';
@@ -36,11 +36,17 @@ export function toWebRequest(req, fallbackHost = '127.0.0.1:8787') {
   return new Request(`${proto}://${host}${path}`, {
     method: req.method || 'GET',
     headers,
+    signal,
   });
 }
 
 /** Streams a Web Response back to a Node.js ServerResponse. */
 export function sendWebResponse(webResponse, req, res) {
+  if (res.destroyed || res.writableEnded) {
+    if (webResponse.body) webResponse.body.cancel().catch(() => {});
+    return;
+  }
+
   res.statusCode = webResponse.status;
   if (webResponse.statusText) res.statusMessage = webResponse.statusText;
 
@@ -55,17 +61,7 @@ export function sendWebResponse(webResponse, req, res) {
     return;
   }
 
-  const nodeStream = Readable.fromWeb(webResponse.body);
-  const cleanup = () => {
-    if (!res.writableEnded) nodeStream.destroy();
-  };
-
-  res.on('close', cleanup);
-  nodeStream.on('error', () => {
-    res.off('close', cleanup);
-    if (!res.writableEnded) res.destroy();
-  });
-  nodeStream.pipe(res);
+  pipeline(Readable.fromWeb(webResponse.body), res, () => {});
 }
 
 /** Creates a Node.js http.Server backed by the cfprox worker handler. */
@@ -76,24 +72,37 @@ export function createNodeServer({ env = process.env, fallbackHost } = {}) {
     },
   };
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
+    const ac = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) ac.abort();
+    };
+    res.once('close', onClose);
+
     try {
-      const webRequest = toWebRequest(req, fallbackHost);
+      const webRequest = toWebRequest(req, fallbackHost, ac.signal);
       const webResponse = await worker.fetch(webRequest, env, ctx);
       sendWebResponse(webResponse, req, res);
     } catch (err) {
-      if (!res.headersSent) {
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
         res.writeHead(502, {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',
           'access-control-allow-origin': '*',
         });
         res.end(JSON.stringify({ error: `Proxy failed: ${err?.message || String(err)}` }));
-      } else if (!res.writableEnded) {
+      } else if (!res.writableEnded && !res.destroyed) {
         res.destroy();
       }
+    } finally {
+      res.off('close', onClose);
     }
   });
+
+  // Match typical Nginx keep-alive timeouts to avoid premature socket resets.
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  return server;
 }
 
 const entryPath = process.env.pm_exec_path || process.argv[1];
