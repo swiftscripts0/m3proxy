@@ -252,3 +252,31 @@ export function cachePut(ctx, request, response) {
     // Cache failures must never break the proxy.
   }
 }
+
+/**
+ * Fetches an upstream URL with a connect/headers timeout and client-disconnect
+ * cancellation. The timeout is cleared once response headers arrive so long
+ * media streams are not cut off mid-transfer.
+ */
+export async function fetchUpstream(url, init, clientSignal, timeoutMs = 20_000) {
+  const ac = new AbortController();
+  const onClientAbort = () => ac.abort(clientSignal.reason);
+  if (clientSignal) {
+    if (clientSignal.aborted) {
+      ac.abort(clientSignal.reason);
+    } else {
+      clientSignal.addEventListener('abort', onClientAbort, { once: true });
+    }
+  }
+
+  const timer = timeoutMs > 0
+    ? setTimeout(() => ac.abort(new Error(`Upstream timed out after ${timeoutMs}ms`)), timeoutMs)
+    : null;
+
+  try {
+    return await fetch(url, { ...init, signal: ac.signal });
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (clientSignal) clientSignal.removeEventListener('abort', onClientAbort);
+  }
+}
