@@ -14,6 +14,7 @@ import {
   cacheMatch,
   cachePut,
   errorResponse,
+  fetchUpstream,
   guessContentType,
   parseProxyRequest,
   passthroughHeaders,
@@ -32,11 +33,11 @@ export async function handleMp4Proxy(request, env, ctx) {
   let response = hasRange ? null : await cacheMatch(ctx, request);
 
   if (!response) {
-    const upstream = await fetch(parsed.target.toString(), {
+    const upstream = await fetchUpstream(parsed.target.toString(), {
       method: 'GET',
       headers: buildUpstreamHeaders(parsed.headers, { range: request.headers.get('range') }),
       redirect: 'follow', // follow redirects to CDNs / signed urls
-    });
+    }, request.signal);
 
     const headers = passthroughHeaders(upstream.headers);
     if (!headers.has('content-type')) {
